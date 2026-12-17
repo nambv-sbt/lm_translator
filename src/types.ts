@@ -17,6 +17,7 @@ export interface LMTranslatorConfig {
   maxCacheSize: number;
   promptTemplate: string;
   provider: TranslationProvider;
+  proxy: string;
 }
 
 export type TranslationProvider = 'LM Studio' | 'Google Translate';

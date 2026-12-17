@@ -150,11 +150,16 @@ export class InlineDecorationProvider {
       const slashSlashLangs = [
         'javascript', 'typescript', 'javascriptreact', 'typescriptreact',
         'java', 'c', 'cpp', 'csharp', 'go', 'rust', 'swift', 'kotlin',
-        'php', 'scss', 'less', 'json', 'jsonc'
+        'php', 'scss', 'less', 'json', 'jsonc', 'dart'
       ];
 
-      // Languages that use # for single-line comments (must be at line start)
-      const hashLangs = ['python', 'ruby', 'perl', 'shellscript', 'yaml', 'toml', 'dockerfile'];
+      // Languages that use # for single-line comments (STRICTLY at start of line)
+      // User request: "only check lines that start with comment char"
+      const strictHashLangs = [
+        'python', 'ruby', 'perl', 'shellscript', 'yaml', 'toml',
+        'dockerfile', 'dockercompose', 'makefile', 'properties',
+        'dotenv', 'ignore', 'ini', 'powershell'
+      ];
 
       // Languages that use -- for single-line comments
       const doubleDashLangs = ['sql', 'plsql', 'lua', 'haskell'];
@@ -162,21 +167,63 @@ export class InlineDecorationProvider {
       // PHTML/HTML - use // only (avoid jQuery $ issues with #)
       const htmlLikeLangs = ['html', 'phtml', 'blade', 'twig', 'ejs', 'handlebars', 'vue'];
 
+      // Batch / CMD
+      const batLangs = ['bat', 'cmd'];
+
       // Build patterns based on language
       const singleLinePatterns: RegExp[] = [];
 
       if (slashSlashLangs.includes(languageId) || htmlLikeLangs.includes(languageId)) {
-        singleLinePatterns.push(/\/\/.*$/gm);
+        // Allow // at start of line OR preceded by whitespace
+        // This naturally excludes http:// because : is not whitespace
+        singleLinePatterns.push(/(^|\s)\/\/.*$/gm);
       }
-      if (hashLangs.includes(languageId)) {
-        singleLinePatterns.push(/^\s*#.*$/gm); // # must be at line start
+
+      const filePath = document.uri.fsPath.toLowerCase();
+
+      // Check for file extensions that use # comments
+      const hashExtensions = [
+        '.sh', '.bash', '.zsh', '.fish', '.ksh',
+        '.py', '.r', '.rb', '.pl', '.pm',
+        '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.properties', '.env',
+        'dockerfile', 'vagrantfile', 'makefile'
+      ];
+
+      const isHashExt = hashExtensions.some(ext => filePath.endsWith(ext) || filePath.endsWith(ext.replace('.', '/'))); // simple check
+
+      if (strictHashLangs.includes(languageId) || isHashExt) {
+        // Strict start of line (allowing whitespace)
+        // Check if allowHash is already added to avoid duplicates if specific logic requires
+        // But here we construct singleLinePatterns
+        const alreadyHasHash = singleLinePatterns.some(p => p.source.includes('^\\s*#'));
+        if (!alreadyHasHash) {
+             singleLinePatterns.push(/^\s*#.*$/gm);
+        }
+      } else {
+        // Fallback: If we see a line that strictly starts with # and space, it's likely a comment (e.g. in config files or unknown langs)
+        // We only add this if it hasn't been added
+        const alreadyHasHash = singleLinePatterns.some(p => p.source.includes('^\\s*#'));
+        if (!alreadyHasHash) {
+             // Heuristic: Only if line starts with # followed by space or ! (shebang, though shebang is ignored later)
+             // We want to capture "# Comment"
+             singleLinePatterns.push(/^\s*#\s+.*$/gm);
+        }
       }
+
+      if (batLangs.includes(languageId)) {
+        // REM or :: or @REM
+        singleLinePatterns.push(/^\s*(REM|::|@REM).*$/gim);
+      }
+
       if (doubleDashLangs.includes(languageId)) {
         singleLinePatterns.push(/--.*$/gm);
       }
-      // Default fallback: use // only (safest)
+
+      // Default fallback
       if (singleLinePatterns.length === 0) {
-        singleLinePatterns.push(/\/\/.*$/gm);
+          // If completely unknown, maybe don't guess blindly to avoid the issue?
+          // But VS Code usually has a languageId.
+          singleLinePatterns.push(/(^|\s)\/\/.*$/gm);
       }
 
       for (const pattern of singleLinePatterns) {
@@ -186,9 +233,20 @@ export class InlineDecorationProvider {
           const endPos = document.positionAt(match.index + match[0].length);
           const range = new vscode.Range(startPos, endPos);
 
+          // Check if comment is inside a string (quoted)
+          // For strict line-start comments, this check is redundant but safe.
+          if (this.isInString(text, match.index)) {
+            continue;
+          }
+
           const cleanText = match[0]
-            .replace(/^(\/\/|#|--)\s*/, '') // Remove start markers
+            .replace(/^(\/\/|#|--|REM|::|@REM)\s*/i, '') // Remove start markers
             .trim();
+
+          // Ignore shebang (e.g. #!/bin/bash) or other directives
+          if (cleanText.startsWith('!') || cleanText.startsWith('@')) {
+             continue;
+          }
 
           if (this.isValidComment(cleanText)) {
             allComments.push({ range, text: cleanText });
@@ -210,6 +268,11 @@ export class InlineDecorationProvider {
           const fullMatch = match[0];
           const content = match[1]; // Captured group content
           const matchStartOffset = match.index;
+
+          // Skip if block contains commented-out code
+          if (this.isCommentedOutCode(content)) {
+            continue;
+          }
 
           // Split block content into lines to support granular translation
           const lines = content.split(/\r?\n/);
@@ -418,20 +481,132 @@ export class InlineDecorationProvider {
   }
 
   /**
+   * Check if a position in text is inside a string (quoted)
+   * This is a simple heuristic counting quote occurrences from start of line
+   */
+  private isInString(fullText: string, offset: number): boolean {
+      // Find start of the line containing the offset
+      const lastNewLine = fullText.lastIndexOf('\n', offset - 1);
+      const lineStart = lastNewLine === -1 ? 0 : lastNewLine + 1;
+      const textBefore = fullText.substring(lineStart, offset);
+
+      let doubleQuotes = 0;
+      let singleQuotes = 0;
+      let backticks = 0;
+      let isEscaped = false;
+
+      for (let i = 0; i < textBefore.length; i++) {
+          const char = textBefore[i];
+          if (isEscaped) {
+              isEscaped = false;
+              continue;
+          }
+
+          if (char === '\\') {
+              isEscaped = true;
+              continue;
+          }
+
+          if (char === '"' && singleQuotes % 2 === 0 && backticks % 2 === 0) doubleQuotes++;
+          else if (char === "'" && doubleQuotes % 2 === 0 && backticks % 2 === 0) singleQuotes++;
+          else if (char === '`' && doubleQuotes % 2 === 0 && singleQuotes % 2 === 0) backticks++;
+      }
+
+      return (doubleQuotes % 2 !== 0) || (singleQuotes % 2 !== 0) || (backticks % 2 !== 0);
+  }
+
+  /**
+   * Check if block comment contains commented-out source code
+   */
+  private isCommentedOutCode(blockContent: string): boolean {
+    const codePatterns = [
+      // General syntax
+      /[{}\[\]();].*[{}\[\]();]/,    // Multiple brackets/braces
+      /=\s*["'`]|["'`]\s*[,;]/,      // String assignments
+
+      // HTML/XML/JSX
+      /<\/?[a-zA-Z][\w-]*[\s/>]/,    // Tags
+      /className=|href=|src=|onClick=|onChange=/, // Attributes
+
+      // JavaScript/TypeScript
+      /\b(const|let|var|function|return|import|export|class|interface|type)\s+\w/,
+      /=>\s*[{(]|\)\s*=>/,           // Arrow functions
+
+      // Python
+      /\b(def|class|import|from|return|if|elif|else|for|while|try|except)\s+\w/,
+      /:\s*$/m,                       // Colon at line end
+
+      // PHP
+      /\$[a-zA-Z_]\w*\s*[=\[\(;]/,   // PHP variables
+      /\b(function|class|public|private|protected|namespace|use)\s+/,
+      /->/,                           // Object access
+
+      // Java/C#/C++
+      /\b(public|private|protected|static|void|int|string|bool)\s+\w+\s*[({]/,
+      /\b(new|this|super|null|true|false)\b.*[;({]/,
+
+      // SQL
+      /\b(SELECT|INSERT|UPDATE|DELETE|FROM|WHERE|JOIN|CREATE|ALTER|DROP)\b/i,
+
+      // Ruby
+      /\b(def|end|class|module|require|attr_)\w*/,
+
+      // Go
+      /\b(func|package|import|struct|interface)\s+/,
+    ];
+    return codePatterns.some(p => p.test(blockContent));
+  }
+
+  /**
    * Check if comment text is valid for translation
    */
   private isValidComment(text: string): boolean {
-    // Must be at least 2 chars AND contain letters/CJK
+    // Must be at least 2 chars
+    if (text.length < 2) return false;
 
-    // Ignore pure variable names (snake_case, camelCase, PascalCase) without spaces
-    // e.g. "table_id", "Zend_Exception", "camelCase"
-    if (/^[a-zA-Z0-9_\$]+$/.test(text)) {
+    // Reject URLs and file extensions explicitly IF the comment is JUST a URL
+    // Or if it looks like a config value (e.g. http://localhost:4000)
+
+    // If text starts with http/https/www, it's likely a URL comment or a config value we missed
+    if (/^https?:\/\//i.test(text) || /^www\./i.test(text)) {
         return false;
     }
 
-    return text.length >= 2 &&
-           /[a-zA-Z\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(text) &&
-           !/^[\s\*\-\/=]+$/.test(text); // Reject strings solely made of symbols
+    // Allow # at the start (Markdown headers in comments) - Regression fix
+    // If the text starts with #, we shouldn't fail the symbol check immediately if it has content
+    if (text.startsWith('#')) {
+        // Strip leading #s to check the rest
+        const content = text.replace(/^#+\s*/, '');
+        if (content.length < 2) return false;
+        // Check if the rest is just symbols
+        if (/^[\s\*\-\/=]+$/.test(content)) return false;
+        // Allows "## Title"
+        return /[a-zA-Z\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(content);
+    }
+
+    // If text is EXACTLY localhost or IP, reject
+    if (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(text)) return false;
+
+    // Reject if it looks like a domain name ONLY (e.g. "google.com")
+    // But allow "Visit google.com"
+    if (/^[a-z0-9-]+\.(com|org|net|io|co|jp|cn|vn|us|uk|gov|edu|mil|info|biz|shop|app|xyz)\b$/i.test(text)) {
+        return false;
+    }
+
+    // Ignore variable-like patterns (contains underscore, $, or camelCase/PascalCase)
+    // But allow normal words like "News", "Menu", "Footer"
+    if (/^[a-zA-Z0-9_\$]+$/.test(text)) {
+      // Only reject if it has underscore, $, or mixed case (camelCase/PascalCase)
+      if (/[_\$]/.test(text) || /[a-z][A-Z]|[A-Z][a-z][A-Z]/.test(text)) {
+        return false;
+      }
+    }
+
+    // Reject strings solely made of symbols
+    if (/^[\s\*\-\/=]+$/.test(text)) return false;
+
+    // Must contain letters or CJK
+    return /[a-zA-Z\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(text);
   }
 
   /**

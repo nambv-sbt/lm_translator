@@ -7,6 +7,7 @@ import { TranslationServiceManager } from './translationService';
 import { StatusBarManager, showStatusMenu } from './statusBar';
 import { InlineDecorationProvider } from './inlineDecoration';
 import { getConfig } from './config';
+import { clearProxyCache } from './proxyFetch';
 
 import { TranslationViewProvider } from './translationViewProvider';
 
@@ -134,8 +135,17 @@ export function activate(context: vscode.ExtensionContext) {
 
   // Listen for configuration changes
   vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration('lmTranslator.proxy') || e.affectsConfiguration('http')) {
+      clearProxyCache();
+      statusBar.checkConnection();
+    }
+
     if (e.affectsConfiguration('lmTranslator')) {
       statusBar.updateStatus();
+
+      if (e.affectsConfiguration('lmTranslator.provider')) {
+        statusBar.checkConnection();
+      }
 
       // Update decorations if decoration mode changed
       if (e.affectsConfiguration('lmTranslator.decorationMode')) {

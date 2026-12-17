@@ -2,7 +2,7 @@
   "name": "lm-translator",
   "displayName": "LM Translator",
   "description": "Translate text and comments using LM Studio API",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "publisher": "lm-translator",
   "engines": {
     "vscode": "^1.85.0"
@@ -98,6 +98,10 @@
         },
         "lmTranslator.targetLanguage": {
           "type": "string",
+          "enum": [
+            "Vietnamese",
+            "English"
+          ],
           "default": "Vietnamese",
           "description": "Target language for translation"
         },
@@ -145,6 +149,11 @@
           "type": "number",
           "default": 30000,
           "description": "Interval for checking LM Studio status in milliseconds (default: 30 seconds)"
+        },
+        "lmTranslator.proxy": {
+          "type": "string",
+          "default": "",
+          "description": "Optional HTTP/HTTPS proxy URL for Google Translate (e.g., http://proxy.company.com:8080, or 'direct' to bypass). Leave empty to auto-detect from VS Code http.proxy, environment variables, or Windows system proxy."
         }
       }
     },

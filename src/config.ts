@@ -15,7 +15,8 @@ const DEFAULT_CONFIG: LMTranslatorConfig = {
   cacheTTL: 604800000, // 7 days in ms
   maxCacheSize: 10000,
   promptTemplate: '{{text}}', // Simple template by default
-  provider: 'LM Studio'
+  provider: 'LM Studio',
+  proxy: ''
 };
 
 /**
@@ -35,7 +36,8 @@ export function getConfig(): LMTranslatorConfig {
     cacheTTL: config.get<number>('cacheTTL') || DEFAULT_CONFIG.cacheTTL,
     maxCacheSize: config.get<number>('maxCacheSize') || DEFAULT_CONFIG.maxCacheSize,
     promptTemplate: config.get<string>('promptTemplate') || DEFAULT_CONFIG.promptTemplate,
-    provider: config.get<TranslationProvider>('provider') || 'LM Studio'
+    provider: config.get<TranslationProvider>('provider') || 'LM Studio',
+    proxy: (config.get<string>('proxy') || DEFAULT_CONFIG.proxy).trim()
   };
 }
 

@@ -20,8 +20,11 @@ export class LMStudioService implements ITranslationService {
   private static instance: LMStudioService;
   private translationCache: Map<string, TranslationResult> = new Map();
   private context: vscode.ExtensionContext | undefined;
+  private outputChannel: vscode.OutputChannel;
 
-  private constructor() {}
+  private constructor() {
+    this.outputChannel = vscode.window.createOutputChannel('LM Translator');
+  }
 
   /**
    * Get singleton instance
@@ -125,21 +128,44 @@ export class LMStudioService implements ITranslationService {
             try {
               resolve(JSON.parse(body) as T);
             } catch (e) {
-              reject(new Error(`Failed to parse response: ${body}`));
+              const errorMsg = `Failed to parse response: ${body}`;
+              this.outputChannel.appendLine(`[ERROR] ${new Date().toISOString()}`);
+              this.outputChannel.appendLine(`Endpoint: ${endpoint}`);
+              this.outputChannel.appendLine(`Parse Error: ${errorMsg}`);
+              this.outputChannel.appendLine('---');
+              reject(new Error(errorMsg));
             }
           } else {
-            reject(new Error(`API request failed with status ${res.statusCode}: ${body}`));
+            const errorMsg = `API request failed with status ${res.statusCode}: ${body}`;
+            this.outputChannel.appendLine(`[ERROR] ${new Date().toISOString()}`);
+            this.outputChannel.appendLine(`Endpoint: ${endpoint}`);
+            this.outputChannel.appendLine(`Status: ${res.statusCode}`);
+            this.outputChannel.appendLine(`Response: ${body}`);
+            this.outputChannel.appendLine('---');
+            reject(new Error(errorMsg));
           }
         });
       });
 
       req.on('error', (e) => {
-        reject(new Error(`Connection error: ${e.message}. Make sure LM Studio is running.`));
+        const errorMsg = `Connection error: ${e.message}. Make sure LM Studio is running.`;
+        this.outputChannel.appendLine(`[ERROR] ${new Date().toISOString()}`);
+        this.outputChannel.appendLine(`Endpoint: ${endpoint}`);
+        this.outputChannel.appendLine(`Connection Error: ${e.message}`);
+        this.outputChannel.appendLine(`URL: ${url.toString()}`);
+        this.outputChannel.appendLine('---');
+        reject(new Error(errorMsg));
       });
 
       req.on('timeout', () => {
         req.destroy();
-        reject(new Error('Request timeout. Please check if LM Studio is responding.'));
+        const errorMsg = 'Request timeout. Please check if LM Studio is responding.';
+        this.outputChannel.appendLine(`[ERROR] ${new Date().toISOString()}`);
+        this.outputChannel.appendLine(`Endpoint: ${endpoint}`);
+        this.outputChannel.appendLine(`Timeout: ${timeoutMs}ms`);
+        this.outputChannel.appendLine(`URL: ${url.toString()}`);
+        this.outputChannel.appendLine('---');
+        reject(new Error(errorMsg));
       });
 
       if (data) {
@@ -209,7 +235,7 @@ export class LMStudioService implements ITranslationService {
     // Always use strict system message
     messages.push({
       role: 'system',
-      content: `You are a strict translation engine. Translate the user text to ${lang}. Return ONLY the direct translation. Do not explain. Do not use quotes. Do not include the original text. If the text is code or strict boolean, keep it as is.`
+      content: `You are a strict translation engine. Translate the user text to ${lang}. Return ONLY the direct translation. Do not explain. Do not use quotes. Do not include the original text. Do not output thinking, reasoning, or internal monologue. If the text is code or strict boolean, keep it as is.`
     });
 
     messages.push({
@@ -225,10 +251,26 @@ export class LMStudioService implements ITranslationService {
       stream: false
     };
 
-    const response = await this.makeRequest<ChatCompletionResponse>('/chat/completions', request);
+    let response: ChatCompletionResponse;
+    try {
+      response = await this.makeRequest<ChatCompletionResponse>('/chat/completions', request);
+    } catch (error: any) {
+      this.outputChannel.appendLine(`[ERROR] ${new Date().toISOString()}`);
+      this.outputChannel.appendLine(`Translation Request Failed`);
+      this.outputChannel.appendLine(`Text: ${text.substring(0, 100)}${text.length > 100 ? '...' : ''}`);
+      this.outputChannel.appendLine(`Target Language: ${lang}`);
+      this.outputChannel.appendLine(`Error: ${error.message}`);
+      this.outputChannel.appendLine('---');
+      throw error;
+    }
 
     if (!response.choices || response.choices.length === 0) {
-      throw new Error('No response from LM Studio');
+      const errorMsg = 'No response from LM Studio';
+      this.outputChannel.appendLine(`[ERROR] ${new Date().toISOString()}`);
+      this.outputChannel.appendLine(`Translation Request: Empty response`);
+      this.outputChannel.appendLine(`Text: ${text.substring(0, 100)}${text.length > 100 ? '...' : ''}`);
+      this.outputChannel.appendLine('---');
+      throw new Error(errorMsg);
     }
 
     const translatedText = response.choices[0].message.content.trim();
